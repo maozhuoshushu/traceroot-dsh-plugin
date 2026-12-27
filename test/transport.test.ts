@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { createOtelRuntime } from '../src/otlp.js';
 import { resolveConfig } from '../src/config.js';
+import { SDK_NAME, SDK_VERSION } from '../src/version.js';
 
 test('real local HTTP transport gzips protobuf and never follows redirects', async () => {
   let received = 0;
@@ -21,6 +22,8 @@ test('real local HTTP transport gzips protobuf and never follows redirects', asy
     requests++;
     assert.equal(req.headers['authorization'], 'Bearer fixture-only');
     assert.equal(req.headers['content-encoding'], 'gzip');
+    assert.equal(req.headers['x-traceroot-sdk-name'], SDK_NAME);
+    assert.equal(req.headers['x-traceroot-sdk-version'], SDK_VERSION);
     assert.equal(req.url, '/api/v1/public/traces');
     const chunks: Buffer[] = [];
     req.on('data', (chunk) => chunks.push(chunk));
@@ -38,6 +41,7 @@ test('real local HTTP transport gzips protobuf and never follows redirects', asy
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },
@@ -67,6 +71,7 @@ test('stalled local receiver is cancelled within shutdown budget', async () => {
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },
@@ -102,6 +107,7 @@ test('healthy local receiver drains multiple batches serially', async () => {
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },
@@ -141,6 +147,7 @@ test('saturated queue keeps 1024 spans and drains one request at a time', async 
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },
@@ -174,6 +181,7 @@ test('saturated stalled receiver shuts down without surviving connections', asyn
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },
@@ -213,6 +221,7 @@ test('oversized batches are split below the encoded payload ceiling', async () =
     resolveConfig(
       {},
       {
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture-only',
         TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
       },

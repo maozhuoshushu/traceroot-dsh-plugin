@@ -20,6 +20,39 @@ function nonEmpty(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function booleanFlag(value: string | undefined): boolean | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  switch (value.trim().toLowerCase()) {
+    case 'true':
+    case '1':
+    case 'yes':
+    case 'y':
+    case 'on':
+      return true;
+    case 'false':
+    case '0':
+    case 'no':
+    case 'n':
+    case 'off':
+      return false;
+    default:
+      return undefined;
+  }
+}
+
+function disabled(warning?: string): ResolvedConfig {
+  return {
+    enabled: false,
+    captureContent: false,
+    warning,
+    apiKey: '',
+    hostUrl: '',
+    otlpEndpoint: '',
+    environment: undefined,
+    serviceName: DEFAULT_SERVICE_NAME,
+  };
+}
+
 export function normalizeHostUrl(raw: string): string {
   const url = new URL(raw);
   const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?\/?$/i.test(raw);
@@ -42,6 +75,12 @@ export function resolveConfig(
   config: PluginConfig = {},
   env: Record<string, string | undefined> = {},
 ): ResolvedConfig {
+  if (config.enabled === false) return disabled();
+  const optIn = env.TRACEROOT_ENABLED;
+  if (booleanFlag(optIn) !== true)
+    return disabled(
+      nonEmpty(optIn) && booleanFlag(optIn) === undefined ? 'invalid_enabled' : undefined,
+    );
   const apiKey = nonEmpty(env.TRACEROOT_API_KEY) ?? '';
   const rawHost = nonEmpty(env.TRACEROOT_HOST_URL) ?? DEFAULT_HOST_URL;
   let hostUrl = '';
@@ -55,12 +94,15 @@ export function resolveConfig(
   if (!apiKey && !warning) warning = 'TRACEROOT_API_KEY missing';
   const environment = nonEmpty(config.environment) ?? nonEmpty(env.TRACEROOT_ENVIRONMENT);
   const serviceName = nonEmpty(config.serviceName) ?? DEFAULT_SERVICE_NAME;
-  const enabled = config.enabled !== false && !warning;
+  const enabled = !warning;
 
   return {
     enabled,
     warning,
-    captureContent: env.TRACEROOT_CAPTURE_CONTENT === 'true',
+    captureContent:
+      env.TRACEROOT_CAPTURE_CONTENT === undefined
+        ? true
+        : booleanFlag(env.TRACEROOT_CAPTURE_CONTENT) === true,
     apiKey,
     hostUrl,
     otlpEndpoint: `${hostUrl}/api/v1/public/traces`,
@@ -70,6 +112,7 @@ export function resolveConfig(
 }
 
 export function resolveLaunchConfig(ctx: CordisContext, config: PluginConfig = {}): ResolvedConfig {
+  if (config.enabled === false) return disabled();
   try {
     const snapshot = ctx.get?.('launchEnvironment');
     if (
@@ -81,14 +124,10 @@ export function resolveLaunchConfig(ctx: CordisContext, config: PluginConfig = {
       throw new Error('launch_environment_unavailable');
     }
     const env: Record<string, string | undefined> = {};
-    for (const name of [
-      'TRACEROOT_API_KEY',
-      'TRACEROOT_HOST_URL',
-      'TRACEROOT_CAPTURE_CONTENT',
-      'TRACEROOT_ENVIRONMENT',
-    ]) {
-      const entry: unknown = snapshot.getFrom(name, ['process']);
-      if (entry === undefined) continue;
+    const getFrom = snapshot.getFrom;
+    const read = (name: string): string | undefined => {
+      const entry: unknown = getFrom.call(snapshot, name, ['process']);
+      if (entry === undefined) return undefined;
       if (
         !entry ||
         typeof entry !== 'object' ||
@@ -99,10 +138,20 @@ export function resolveLaunchConfig(ctx: CordisContext, config: PluginConfig = {
       ) {
         throw new Error('launch_environment_unavailable');
       }
-      env[name] = entry.value;
+      return entry.value;
+    };
+    env.TRACEROOT_ENABLED = read('TRACEROOT_ENABLED');
+    if (booleanFlag(env.TRACEROOT_ENABLED) !== true) return resolveConfig(config, env);
+    for (const name of [
+      'TRACEROOT_API_KEY',
+      'TRACEROOT_HOST_URL',
+      'TRACEROOT_CAPTURE_CONTENT',
+      'TRACEROOT_ENVIRONMENT',
+    ]) {
+      env[name] = read(name);
     }
     return resolveConfig(config, env);
   } catch {
-    return { ...resolveConfig(), enabled: false, warning: 'launch_environment_unavailable' };
+    return disabled('launch_environment_unavailable');
   }
 }

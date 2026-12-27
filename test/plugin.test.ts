@@ -8,12 +8,13 @@ import { apply } from '../src/index.js';
 import { resolveConfig } from '../src/config.js';
 import { createOtelRuntime } from '../src/otlp.js';
 import { DshTraceBridge } from '../src/tracer.js';
+import { SDK_NAME, SDK_VERSION } from '../src/version.js';
 import type { CordisContext, DshSession, DshSessionEvent } from '../src/types.js';
 
 function makeBridge() {
   const exporter = new InMemorySpanExporter();
   const runtime = createOtelRuntime(
-    resolveConfig({}, { TRACEROOT_API_KEY: 'test-key' }),
+    resolveConfig({}, { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: 'test-key' }),
     new SimpleSpanProcessor(exporter),
   );
   const bridge = new DshTraceBridge(runtime, true);
@@ -134,6 +135,7 @@ test('multi-turn session emits one trace per turn under the same session ID with
 
   const turnSpans = spans.filter((s) => s.attributes['traceroot.span.type'] === 'AGENT');
   assert.equal(turnSpans.length, 2);
+  assert.ok(turnSpans.every((span) => span.name === 'DeepSeek Harness Turn'));
   assert.notEqual(turnSpans[0].spanContext().traceId, turnSpans[1].spanContext().traceId);
   assert.equal(turnSpans[0].attributes['traceroot.trace.session_id'], 'sess-dsh-1');
   assert.equal(turnSpans[1].attributes['traceroot.trace.session_id'], 'sess-dsh-1');
@@ -142,6 +144,9 @@ test('multi-turn session emits one trace per turn under the same session ID with
 
   const llmSpan = spans.find((s) => s.attributes['traceroot.span.type'] === 'LLM');
   assert.ok(llmSpan);
+  assert.equal(llmSpan.name, 'deepseek-chat');
+  assert.equal(llmSpan.instrumentationLibrary.name, SDK_NAME);
+  assert.equal(llmSpan.instrumentationLibrary.version, SDK_VERSION);
   assert.equal(llmSpan.spanContext().traceId, turnSpans[0].spanContext().traceId);
   assert.equal(llmSpan.attributes['gen_ai.request.model'], 'deepseek-chat');
   assert.equal(llmSpan.attributes['gen_ai.system'], 'deepseek');
@@ -155,10 +160,14 @@ test('multi-turn session emits one trace per turn under the same session ID with
   assert.equal(toolSpans[0].attributes['gen_ai.tool.call.arguments'], '{"path":"package.json"}');
   assert.equal(toolSpans[0].attributes['gen_ai.tool.call.result'], '{"name":"demo"}');
   assert.equal(toolSpans[0].status.code, SpanStatusCode.UNSET);
+  assert.equal(toolSpans[0].parentSpanId, llmSpan.spanContext().spanId);
 
   assert.equal(toolSpans[1].attributes['gen_ai.tool.name'], 'bash');
   assert.equal(toolSpans[1].status.code, SpanStatusCode.ERROR);
-  assert.equal(toolSpans[1].status.message, 'Tool execution failed');
+  assert.equal(toolSpans[1].status.message, 'Command exited with 1');
+  assert.equal(toolSpans[1].events[0].name, 'exception');
+  assert.equal(toolSpans[1].events[0].attributes?.['exception.type'], 'ToolError');
+  assert.deepEqual(toolSpans[1].events[0].time, [3, 250000000]);
 });
 
 test('missing API key logs a warning and does not register listeners or throw', (t) => {
@@ -167,8 +176,8 @@ test('missing API key logs a warning and does not register listeners or throw', 
   const ctx: CordisContext = {
     get() {
       return {
-        getFrom() {
-          return undefined;
+        getFrom(name: string) {
+          return name === 'TRACEROOT_ENABLED' ? { source: 'process', value: 'true' } : undefined;
         },
       };
     },
@@ -194,6 +203,7 @@ test('missing API key logs a warning and does not register listeners or throw', 
 
 test('trusted env config rejects overrides and unsafe destinations', () => {
   const env = {
+    TRACEROOT_ENABLED: 'true',
     TRACEROOT_API_KEY: 'env-key',
     TRACEROOT_HOST_URL: 'https://self-hosted.example.com/',
   };
@@ -215,9 +225,12 @@ test('package.json and cordis.patch.yml declare valid dsh bundle metadata', () =
   const root = join(import.meta.dirname, '..', '..');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
     name: string;
+    version: string;
     dsh?: { bundle?: { patch?: string } };
   };
   assert.equal(pkg.name, '@traceroot-ai/deepseek-harness');
+  assert.equal(SDK_NAME, pkg.name);
+  assert.equal(SDK_VERSION, pkg.version);
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
 
   const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8');
@@ -279,13 +292,13 @@ test('active session cap, inherited history and child session exclusion', async 
   await bridge.shutdown();
 });
 
-test('default content does not export user, reasoning, tool or raw error content', () => {
+test('disabled content omits user, reasoning, tool and raw error content', () => {
   const exporter = new InMemorySpanExporter();
   const runtime = createOtelRuntime(
-    resolveConfig({}, { TRACEROOT_API_KEY: 'fixture-only' }),
+    resolveConfig({}, { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: 'fixture-only' }),
     new SimpleSpanProcessor(exporter),
   );
-  const bridge = new DshTraceBridge(runtime);
+  const bridge = new DshTraceBridge(runtime, false);
   const session = { id: 'privacy' };
   let seq = 0;
   const emit = (type: string, data: Record<string, unknown>) =>
@@ -311,7 +324,7 @@ test('default content does not export user, reasoning, tool or raw error content
   assert.equal(exporter.getFinishedSpans().length, 3);
   for (const span of exporter.getFinishedSpans()) {
     assert.doesNotMatch(
-      JSON.stringify({ attributes: span.attributes, status: span.status }),
+      JSON.stringify({ attributes: span.attributes, status: span.status, events: span.events }),
       /private-sentinel/,
     );
   }
@@ -477,7 +490,7 @@ test('current session route accounts for failed settlements across turns and res
   await bridge.shutdown();
 });
 
-test('opt-in capture excludes raw error tool results with either error indicator', async () => {
+test('enabled capture includes bounded tool error messages without serializing raw error objects', async () => {
   const { exporter, bridge } = makeBridge();
   const session: DshSession = { id: 'tool-error-privacy' };
   let seq = 0;
@@ -491,7 +504,7 @@ test('opt-in capture excludes raw error tool results with either error indicator
   emit('turn/start', { turn: 1 });
   for (const [i, indicator] of [
     { isError: true },
-    { error: { message: 'RAW_ERROR_SENTINEL' } },
+    { error: { message: 'RAW_OBJECT_SENTINEL' } },
   ].entries()) {
     emit('tool/call', {
       turn: 1,
@@ -518,10 +531,208 @@ test('opt-in capture excludes raw error tool results with either error indicator
     assert.equal(span.status.code, SpanStatusCode.ERROR);
     assert.equal(span.attributes['gen_ai.tool.call.arguments'], '{"path":"fixture"}');
     assert.equal(span.attributes['gen_ai.tool.call.result'], undefined);
+    assert.equal(span.status.message, 'Error: RAW_ERROR_SENTINEL');
+    assert.equal(span.events[0].name, 'exception');
+    assert.equal(span.events[0].attributes?.['exception.type'], 'ToolError');
     assert.doesNotMatch(
       JSON.stringify({ attributes: span.attributes, status: span.status, events: span.events }),
-      /RAW_ERROR_SENTINEL/,
+      /RAW_OBJECT_SENTINEL/,
     );
   }
+  await bridge.shutdown();
+});
+
+test('later model attempts include tool results and tools retain their requesting model parent', async () => {
+  const { exporter, bridge } = makeBridge();
+  const session = { id: 'tool-context' };
+  let seq = 0;
+  const emit = (type: string, data: Record<string, unknown>) =>
+    bridge.onSessionEvent(session, {
+      seq: seq++,
+      time: 1000 + seq,
+      type,
+      data: { turn: 1, ...data },
+    });
+  const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  emit('turn/start', {});
+  emit('user/message', { source: { kind: 'user' }, content: 'Read the synthetic fixture' });
+  emit('step/start', { step: 1 });
+  emit('assistant/message', {
+    step: 1,
+    message: { source: { model: 'deepseek-chat' }, content: 'Reading' },
+    usage,
+  });
+  emit('tool/call', { step: 1, callId: 'first', name: 'read', arguments: 'fixture.txt' });
+  emit('tool/result', { step: 1, message: { toolCallId: 'first', content: 'fixture-count=7' } });
+  emit('step/start', { step: 2 });
+  emit('assistant/message', {
+    step: 2,
+    message: { source: { model: 'deepseek-chat' }, content: 'Inspecting' },
+    usage,
+  });
+  emit('tool/call', { step: 2, callId: 'unfinished', name: 'read' });
+  emit('turn/end', {});
+  const spans = exporter.getFinishedSpans();
+  const models = spans.filter((span) => span.attributes['traceroot.span.type'] === 'LLM');
+  const tools = spans.filter((span) => span.attributes['traceroot.span.type'] === 'TOOL');
+  assert.equal(models.length, 2);
+  assert.equal(tools.length, 2);
+  assert.equal(models[0].attributes['traceroot.span.input'], 'Read the synthetic fixture');
+  assert.match(String(models[1].attributes['traceroot.span.input']), /fixture-count=7/);
+  assert.equal(tools[0].parentSpanId, models[0].spanContext().spanId);
+  assert.equal(tools[1].parentSpanId, models[1].spanContext().spanId);
+  assert.equal(tools[1].attributes['traceroot.trace.session_id'], session.id);
+  assert.equal(tools[1].attributes['dsh.trace.incomplete'], true);
+  assert.equal(tools[1].events[0].attributes?.['exception.type'], 'IncompleteToolCall');
+  assert.deepEqual(
+    tools[1].events[0].time,
+    spans.find((span) => span.attributes['traceroot.span.type'] === 'AGENT')!.endTime,
+  );
+  await bridge.shutdown();
+});
+
+test('content fields preserve 20000 Unicode characters and omit reasoning', async () => {
+  const { exporter, bridge } = makeBridge();
+  const session = { id: 'unicode-content' };
+  const text = '😀'.repeat(20001);
+  const expected = '😀'.repeat(20000);
+  let seq = 0;
+  const emit = (type: string, data: Record<string, unknown>) =>
+    bridge.onSessionEvent(session, {
+      seq: seq++,
+      time: 1000 + seq,
+      type,
+      data: { turn: 1, ...data },
+    });
+  emit('turn/start', {});
+  emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  emit('assistant/message', {
+    step: 1,
+    message: {
+      source: { model: 'deepseek-chat' },
+      content: [
+        { type: 'reasoning', text: 'REASONING_SENTINEL' },
+        { type: 'text', text },
+      ],
+    },
+    usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  });
+  emit('tool/call', { step: 1, callId: 'read', name: 'read', arguments: text });
+  emit('tool/result', { message: { toolCallId: 'read', content: text } });
+  emit('tool/call', { step: 1, callId: 'fail', name: 'read' });
+  emit('tool/result', { message: { toolCallId: 'fail', content: text, isError: true } });
+  emit('turn/end', {});
+  const spans = exporter.getFinishedSpans();
+  const root = spans.find((span) => span.attributes['traceroot.span.type'] === 'AGENT')!;
+  const model = spans.find((span) => span.attributes['traceroot.span.type'] === 'LLM')!;
+  const tools = spans.filter((span) => span.attributes['traceroot.span.type'] === 'TOOL');
+  assert.equal(root.attributes['traceroot.span.input'], expected);
+  assert.equal(root.attributes['traceroot.span.output'], expected);
+  assert.equal(model.attributes['traceroot.span.input'], expected);
+  assert.equal(model.attributes['traceroot.span.output'], expected);
+  assert.equal(tools[0].attributes['gen_ai.tool.call.arguments'], expected);
+  assert.equal(tools[0].attributes['gen_ai.tool.call.result'], expected);
+  assert.equal(tools[1].status.message, expected);
+  assert.doesNotMatch(
+    JSON.stringify(
+      spans.map((span) => ({
+        attributes: span.attributes,
+        status: span.status,
+        events: span.events,
+      })),
+    ),
+    /REASONING_SENTINEL|�/,
+  );
+  await bridge.shutdown();
+});
+
+test('the retained-state budget accounts for multibyte model and tool text and recovers after disposal', async () => {
+  const { exporter, bridge } = makeBridge();
+  const text = '😀'.repeat(20000);
+  const session = { id: 'unicode-budget' };
+  let seq = 0;
+  const emit = (target: DshSession, type: string, data: Record<string, unknown>) =>
+    bridge.onSessionEvent(target, {
+      seq: seq++,
+      time: 1000 + seq,
+      type,
+      data: { turn: 1, ...data },
+    });
+  emit(session, 'turn/start', {});
+  emit(session, 'user/message', { source: { kind: 'user' }, content: text });
+  emit(session, 'assistant/message', {
+    step: 1,
+    message: { source: { model: 'deepseek-chat' }, content: text },
+    usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  });
+  // 26 fields of 80000 bytes fit; the 27th must be omitted.
+  for (let i = 0; i < 25; i++)
+    emit(session, 'tool/call', { step: 1, callId: String(i), name: 'read', arguments: text });
+  emit(session, 'tool/result', { message: { toolCallId: '24' } });
+  const omitted = exporter.getFinishedSpans().at(-1)!;
+  assert.equal(omitted.attributes['gen_ai.tool.call.arguments'], undefined);
+  const other = { id: 'unicode-budget-other' };
+  emit(other, 'turn/start', {});
+  emit(other, 'user/message', { source: { kind: 'user' }, content: text });
+  bridge.onSessionDisposed(session);
+  emit(other, 'tool/call', { callId: 'recovered', name: 'read', arguments: text });
+  emit(other, 'tool/result', { message: { toolCallId: 'recovered' } });
+  assert.equal(exporter.getFinishedSpans().at(-1)!.attributes['gen_ai.tool.call.arguments'], text);
+  emit(other, 'turn/end', {});
+  const root = exporter.getFinishedSpans().at(-1)!;
+  assert.equal(root.attributes['traceroot.span.input'], undefined);
+  assert.equal(root.attributes['dsh.trace.incomplete'], true);
+  await bridge.shutdown();
+});
+
+test('ordinary rewind sessions capture only live turns while child and unknown origins stay excluded', async () => {
+  const { exporter, bridge } = makeBridge();
+  for (const origin of [undefined, 'rewind', 'subagent', 'side', 'future-unknown']) {
+    const session: DshSession = {
+      id: `origin-${origin ?? 'ordinary'}`,
+      header: { origin },
+      firstLiveSeq: 100,
+    };
+    bridge.onSessionEvent(session, { seq: 1, time: 100, type: 'turn/start', data: { turn: 0 } });
+    bridge.onSessionEvent(session, { seq: 2, time: 101, type: 'turn/end', data: { turn: 0 } });
+    bridge.onSessionEvent(session, { seq: 100, time: 200, type: 'turn/start', data: { turn: 1 } });
+    bridge.onSessionEvent(session, { seq: 101, time: 201, type: 'turn/end', data: { turn: 1 } });
+  }
+  const roots = exporter.getFinishedSpans();
+  assert.equal(roots.length, 2);
+  assert.deepEqual(
+    roots.map((span) => span.attributes['traceroot.trace.session_id']),
+    ['origin-ordinary', 'origin-rewind'],
+  );
+  assert.ok(roots.every((span) => span.attributes['dsh.turn'] === 1));
+  await bridge.shutdown();
+});
+
+test('live root inputs remain inside the global retained-text budget as model context rolls forward', async () => {
+  const { exporter, bridge } = makeBridge();
+  const input = '😀'.repeat(20000);
+  const result = 'x'.repeat(20000);
+  for (let i = 0; i < 32; i++) {
+    const session = { id: `root-budget-${i}` };
+    const emit = (seq: number, type: string, data: Record<string, unknown>) =>
+      bridge.onSessionEvent(session, { seq, time: 1000 + seq, type, data: { turn: 1, ...data } });
+    emit(0, 'turn/start', {});
+    emit(1, 'user/message', { source: { kind: 'user' }, content: input });
+    emit(2, 'tool/call', { callId: 'read', name: 'read' });
+    emit(3, 'tool/result', { message: { toolCallId: 'read', content: result } });
+  }
+  // All 32 roots were simultaneously live before disposal.
+  for (let i = 0; i < 32; i++) bridge.onSessionDisposed({ id: `root-budget-${i}` });
+  const roots = exporter
+    .getFinishedSpans()
+    .filter((span) => span.attributes['traceroot.span.type'] === 'AGENT');
+  assert.equal(roots.length, 32);
+  const rootInputBytes = roots.reduce(
+    (total, span) =>
+      total + Buffer.byteLength(String(span.attributes['traceroot.span.input'] ?? '')),
+    0,
+  );
+  assert.ok(rootInputBytes <= 2 * 1024 * 1024, `Live roots retained ${rootInputBytes} input bytes`);
+  assert.ok(roots.some((span) => Number(span.attributes['dsh.trace.dropped_events']) > 0));
   await bridge.shutdown();
 });

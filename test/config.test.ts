@@ -113,16 +113,164 @@ async function receiver() {
   };
 }
 
+test('tracing requires process opt-in and recognizes the shared boolean spellings', () => {
+  for (const value of [undefined, '', '  ', 'false', '0', 'no', 'n', 'off', ' FALSE ', 'Off']) {
+    const resolved = resolveConfig(
+      { enabled: true },
+      { TRACEROOT_ENABLED: value, TRACEROOT_API_KEY: 'fixture' },
+    );
+    assert.equal(resolved.enabled, false);
+    assert.equal(resolved.warning, undefined);
+  }
+  for (const value of ['true', '1', 'yes', 'y', 'on', ' TRUE ', 'Yes']) {
+    const env = { TRACEROOT_ENABLED: value, TRACEROOT_API_KEY: 'fixture' };
+    assert.equal(resolveConfig({}, env).enabled, true);
+    assert.equal(resolveConfig({ enabled: false }, env).enabled, false);
+    assert.equal(resolveConfig({ enabled: false }, env).warning, undefined);
+  }
+  const missingKey = resolveConfig({}, { TRACEROOT_ENABLED: 'true' });
+  assert.equal(missingKey.enabled, false);
+  assert.equal(missingKey.warning, 'TRACEROOT_API_KEY missing');
+});
+
+test('content defaults on only after opt-in and accepts shared flags with invalid values off', () => {
+  const env = { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: 'fixture' };
+  assert.equal(resolveConfig({}, env).captureContent, true);
+  for (const value of ['true', '1', 'yes', 'y', 'on', ' TRUE ', 'Yes'])
+    assert.equal(
+      resolveConfig({}, { ...env, TRACEROOT_CAPTURE_CONTENT: value }).captureContent,
+      true,
+    );
+  for (const value of ['', ' ', 'false', '0', 'no', 'n', 'off', ' OFF ', 'invalid'])
+    assert.equal(
+      resolveConfig({}, { ...env, TRACEROOT_CAPTURE_CONTENT: value }).captureContent,
+      false,
+    );
+  assert.equal(resolveConfig({}, { TRACEROOT_API_KEY: 'fixture' }).captureContent, false);
+  assert.equal(resolveConfig({ enabled: false }, env).captureContent, false);
+});
+
+test('invalid opt-in values disable tracing with a sanitized warning', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const target = await receiver();
+  try {
+    for (const value of ['ture', 'private-enabled-sentinel', 'true\nprivate-enabled-sentinel']) {
+      const host = launchContext({
+        TRACEROOT_ENABLED: value,
+        TRACEROOT_API_KEY: 'fixture',
+        TRACEROOT_HOST_URL: target.host,
+      });
+      try {
+        apply(host.ctx);
+        if (host.registered.includes('session/event')) host.turn();
+        await host.shutdown();
+        assert.equal(host.registered.length, 0);
+        assert.equal(target.requests.length, 0);
+      } finally {
+        await host.shutdown();
+      }
+    }
+    assert.equal(warnings.mock.calls.length, 3);
+    assert.ok(
+      warnings.mock.calls.every((call) =>
+        /tracing disabled: invalid_enabled/.test(String(call.arguments[0])),
+      ),
+    );
+    assert.doesNotMatch(
+      JSON.stringify(warnings.mock.calls.map((call) => call.arguments)),
+      /private-enabled-sentinel|ture/,
+    );
+  } finally {
+    target.close();
+  }
+});
+
+test('ambient or file-populated opt-in cannot override absent or false launch opt-in', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const target = await receiver();
+  try {
+    await withEnv({ TRACEROOT_ENABLED: 'true' }, async () => {
+      for (const value of [undefined, 'false']) {
+        const host = launchContext({
+          TRACEROOT_ENABLED: value,
+          TRACEROOT_API_KEY: 'fixture',
+          TRACEROOT_HOST_URL: target.host,
+        });
+        try {
+          apply(host.ctx, { enabled: true });
+          if (host.registered.includes('session/event')) host.turn();
+          await host.shutdown();
+          assert.equal(host.registered.length, 0);
+          assert.equal(target.requests.length, 0);
+        } finally {
+          await host.shutdown();
+        }
+      }
+    });
+    assert.equal(warnings.mock.calls.length, 0);
+  } finally {
+    target.close();
+  }
+});
+
+test('intentional opt-out does not read credentials or register runtime effects', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  for (const value of [undefined, '', 'false', '0']) {
+    const reads: string[] = [];
+    const host = context(() => ({
+      getFrom(name: string, sources: readonly string[]) {
+        reads.push(name);
+        assert.deepEqual(sources, ['process']);
+        assert.equal(name, 'TRACEROOT_ENABLED');
+        return value === undefined ? undefined : { source: 'process', value };
+      },
+    }));
+    apply(host.ctx);
+    await host.shutdown();
+    assert.deepEqual(reads, ['TRACEROOT_ENABLED']);
+    assert.equal(host.registered.length, 0);
+  }
+  assert.equal(warnings.mock.calls.length, 0);
+});
+
+test('non-process provenance cannot supply the enabling flag', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const target = await receiver();
+  const host = context(() => ({
+    getFrom(name: string) {
+      if (name === 'TRACEROOT_ENABLED') return { source: 'project-env', value: 'true' };
+      if (name === 'TRACEROOT_API_KEY') return { source: 'process', value: 'fixture' };
+      if (name === 'TRACEROOT_HOST_URL') return { source: 'process', value: target.host };
+      return undefined;
+    },
+  }));
+  try {
+    apply(host.ctx);
+    if (host.registered.includes('session/event')) host.turn();
+    await host.shutdown();
+    assert.equal(host.registered.length, 0);
+    assert.equal(target.requests.length, 0);
+    assert.equal(warnings.mock.calls.length, 1);
+    assert.match(String(warnings.mock.calls[0].arguments[0]), /launch_environment_unavailable/);
+  } finally {
+    await host.shutdown();
+    target.close();
+  }
+});
+
 test('host launch provenance wins over project-populated process env for key, host and capture', async () => {
   const trusted = await receiver();
   const project = await receiver();
   const host = launchContext({
+    TRACEROOT_ENABLED: 'true',
     TRACEROOT_API_KEY: 'launch-fixture',
     TRACEROOT_HOST_URL: trusted.host,
+    TRACEROOT_CAPTURE_CONTENT: 'false',
   });
   try {
     await withEnv(
       {
+        TRACEROOT_ENABLED: 'false',
         TRACEROOT_API_KEY: 'project-fixture',
         TRACEROOT_HOST_URL: project.host,
         TRACEROOT_CAPTURE_CONTENT: 'true',
@@ -146,7 +294,7 @@ test('host launch provenance wins over project-populated process env for key, ho
 
 test('file-only keys cannot enable tracing and warnings bypass a silent host logger', async (t) => {
   const warnings = t.mock.method(console, 'warn', () => {});
-  const host = launchContext({});
+  const host = launchContext({ TRACEROOT_ENABLED: 'true' });
   try {
     await withEnv(
       { TRACEROOT_API_KEY: 'file-only-fixture', TRACEROOT_HOST_URL: 'http://127.0.0.1:9' },
@@ -235,7 +383,14 @@ test('unavailable or invalid launch provenance fails closed without leaking erro
 test('environment is a canonical span attribute on every span', async () => {
   const exporter = new InMemorySpanExporter();
   const runtime = createOtelRuntime(
-    resolveConfig({}, { TRACEROOT_API_KEY: 'fixture', TRACEROOT_ENVIRONMENT: 'release-test' }),
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_ENABLED: 'true',
+        TRACEROOT_API_KEY: 'fixture',
+        TRACEROOT_ENVIRONMENT: 'release-test',
+      },
+    ),
     new SimpleSpanProcessor(exporter),
   );
   try {
@@ -264,7 +419,14 @@ test('ambient SDK sampling and attribute limits cannot disable or corrupt plugin
     async () => {
       const exporter = new InMemorySpanExporter();
       const runtime = createOtelRuntime(
-        resolveConfig({}, { TRACEROOT_API_KEY: 'fixture', TRACEROOT_ENVIRONMENT: 'release-test' }),
+        resolveConfig(
+          {},
+          {
+            TRACEROOT_ENABLED: 'true',
+            TRACEROOT_API_KEY: 'fixture',
+            TRACEROOT_ENVIRONMENT: 'release-test',
+          },
+        ),
         new SimpleSpanProcessor(exporter),
       );
       try {
@@ -301,7 +463,7 @@ test('each ambient value-length limit is ignored independently of sampling', asy
       withEnv({ OTEL_TRACES_SAMPLER: 'always_on', [name]: '1' }, async () => {
         const exporter = new InMemorySpanExporter();
         const runtime = createOtelRuntime(
-          resolveConfig({}, { TRACEROOT_API_KEY: 'fixture' }),
+          resolveConfig({}, { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: 'fixture' }),
           new SimpleSpanProcessor(exporter),
         );
         try {
@@ -320,7 +482,14 @@ test('ambient batch delay cannot postpone automatic export', async () => {
   try {
     await withEnv({ OTEL_BSP_SCHEDULE_DELAY: '2147483647' }, async () => {
       const runtime = createOtelRuntime(
-        resolveConfig({}, { TRACEROOT_API_KEY: 'fixture', TRACEROOT_HOST_URL: target.host }),
+        resolveConfig(
+          {},
+          {
+            TRACEROOT_ENABLED: 'true',
+            TRACEROOT_API_KEY: 'fixture',
+            TRACEROOT_HOST_URL: target.host,
+          },
+        ),
       );
       try {
         runtime.tracer.startSpan('automatic').end();
@@ -341,7 +510,10 @@ test('oversized spans still reach transport rejection instead of silent SDK clip
   t.mock.method(console, 'warn', () => {});
   const target = await receiver();
   const runtime = createOtelRuntime(
-    resolveConfig({}, { TRACEROOT_API_KEY: 'fixture', TRACEROOT_HOST_URL: target.host }),
+    resolveConfig(
+      {},
+      { TRACEROOT_ENABLED: 'true', TRACEROOT_API_KEY: 'fixture', TRACEROOT_HOST_URL: target.host },
+    ),
   );
   try {
     runtime.tracer.startSpan('oversized', { attributes: { input: 'x'.repeat(270000) } }).end();
@@ -358,6 +530,7 @@ test('explicit process content settings remain effective despite flattened file 
   try {
     for (const capture of ['false', 'true']) {
       const host = launchContext({
+        TRACEROOT_ENABLED: 'true',
         TRACEROOT_API_KEY: 'fixture',
         TRACEROOT_HOST_URL: target.host,
         TRACEROOT_CAPTURE_CONTENT: capture,
@@ -365,6 +538,7 @@ test('explicit process content settings remain effective despite flattened file 
       try {
         await withEnv(
           {
+            TRACEROOT_ENABLED: 'true',
             TRACEROOT_API_KEY: 'fixture',
             TRACEROOT_HOST_URL: target.host,
             TRACEROOT_CAPTURE_CONTENT: capture === 'true' ? 'false' : 'true',

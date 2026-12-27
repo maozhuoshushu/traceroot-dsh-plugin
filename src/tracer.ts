@@ -15,6 +15,7 @@ interface PendingToolCall {
   startTimeMs: number;
   turn: number;
   step: number;
+  parentContext: OtelContext;
 }
 
 interface TurnState {
@@ -28,40 +29,47 @@ interface TurnState {
   children: number;
   excluded: number;
   dropped: number;
-  lastUserText?: string;
+  rootInput?: string;
+  modelInput?: string;
   lastAssistantText?: string;
   model?: string;
   provider?: string;
   stepStartTimes: Map<number, number>;
+  modelContexts: Map<number, OtelContext>;
   pendingToolCalls: Map<string, PendingToolCall>;
 }
 
-const MAX_ATTR_BYTES = 4096;
+const MAX_ATTR_CHARS = 20000;
+const MAX_RETAINED_BYTES = 2 * 1024 * 1024;
 const MAX_SESSIONS = 32;
 const MAX_ATTEMPTS = 128;
 const MAX_CHILDREN = 512;
 
-function truncate(value: string): string {
-  const bytes = Buffer.from(value.slice(0, MAX_ATTR_BYTES));
-  if (bytes.length <= MAX_ATTR_BYTES) return bytes.toString();
-  return new TextDecoder().decode(bytes.subarray(0, MAX_ATTR_BYTES), { stream: true });
+function truncate(value: string, tail = false): string {
+  const chars = Array.from(
+    tail ? value.slice(-MAX_ATTR_CHARS * 2) : value.slice(0, MAX_ATTR_CHARS * 2),
+  );
+  return (tail ? chars.slice(-MAX_ATTR_CHARS) : chars.slice(0, MAX_ATTR_CHARS)).join('');
 }
 
 function extractMessageText(message: unknown): string | undefined {
   if (!message || typeof message !== 'object') return undefined;
   const content = (message as { content?: unknown }).content;
-  if (typeof content === 'string') return content;
+  if (typeof content === 'string') return truncate(content);
   if (!Array.isArray(content)) return undefined;
 
   const parts: string[] = [];
+  let characters = 0;
   for (const block of content as ContentBlock[]) {
     if (!block || typeof block !== 'object') continue;
     if (block.type === 'text' && typeof block.text === 'string') {
-      parts.push(truncate(block.text));
-      if (parts.join('').length >= MAX_ATTR_BYTES) break;
+      const text = truncate(block.text);
+      parts.push(text);
+      characters += Array.from(text).length + 1;
+      if (characters >= MAX_ATTR_CHARS) break;
     }
   }
-  return parts.length > 0 ? parts.join('\n') : undefined;
+  return parts.length > 0 ? truncate(parts.join('\n')) : undefined;
 }
 
 function usageFrom(data: Record<string, unknown>): TokenUsage | undefined {
@@ -108,13 +116,19 @@ export class DshTraceBridge {
   private lastAdmissionWarning = 0;
   private readonly captureContent: boolean;
 
-  constructor(runtime: OtelRuntime, captureContent = false) {
+  constructor(runtime: OtelRuntime, captureContent = true) {
     this.runtime = runtime;
     this.captureContent = captureContent;
   }
 
   onSessionEvent(session: DshSession, event: DshSessionEvent): void {
-    if (this.stopped || session.header?.origin || Buffer.byteLength(session.id) > 256) return;
+    const origin = session.header?.origin;
+    if (
+      this.stopped ||
+      (origin !== undefined && origin !== 'rewind') ||
+      Buffer.byteLength(session.id) > 256
+    )
+      return;
     const inheritedCount = Math.max(session.inheritedEventCount ?? 0, session.firstLiveSeq ?? 0);
     if (event.seq < inheritedCount) return;
     const existing = this.getLatestTurn(session.id);
@@ -213,7 +227,7 @@ export class DshTraceBridge {
     }
 
     const rootSpan = this.runtime.tracer.startSpan(
-      'dsh.turn',
+      'DeepSeek Harness Turn',
       {
         startTime: timeMs,
         attributes: {
@@ -238,6 +252,7 @@ export class DshTraceBridge {
       excluded: 0,
       dropped: 0,
       stepStartTimes: new Map(),
+      modelContexts: new Map(),
       pendingToolCalls: new Map(),
     });
   }
@@ -251,15 +266,17 @@ export class DshTraceBridge {
       (data.source as { kind?: string } | undefined)?.kind !== 'user'
     )
       return;
-    if (this.retainedBytes() > 2 * 1024 * 1024 - MAX_ATTR_BYTES) {
+    const text = extractMessageText(data);
+    if (text === undefined) return;
+    // The root keeps its original input after the rolling model context changes.
+    if (this.retainedBytes() + 2 * Buffer.byteLength(text) > MAX_RETAINED_BYTES) {
       this.markIncomplete(state);
       return;
     }
-    const text = extractMessageText(data);
-    if (text === undefined) return;
-    state.lastUserText = truncate(text);
+    state.rootInput = text;
+    state.modelInput = text;
     if (!state.hasInput) {
-      state.rootSpan.setAttribute('traceroot.span.input', truncate(text));
+      state.rootSpan.setAttribute('traceroot.span.input', text);
       state.hasInput = true;
     }
   }
@@ -308,11 +325,8 @@ export class DshTraceBridge {
     }
     state.attempts++;
     let outputText = this.captureContent && !failed ? extractMessageText(data.message) : undefined;
-    if (outputText !== undefined && this.retainedBytes() <= 2 * 1024 * 1024 - MAX_ATTR_BYTES) {
-      state.lastAssistantText = truncate(outputText);
-    } else if (outputText !== undefined) {
+    if (outputText !== undefined && !this.retainText(state, 'lastAssistantText', outputText)) {
       outputText = undefined;
-      this.markIncomplete(state);
     }
 
     const attrs: Record<string, string | number | boolean> = {
@@ -336,8 +350,7 @@ export class DshTraceBridge {
       attrs['gen_ai.usage.cache_creation.input_tokens'] = usage.cacheWriteTokens ?? 0;
       if (usage.reasoningTokens !== undefined)
         attrs['gen_ai.usage.reasoning_tokens'] = usage.reasoningTokens;
-      if (state.lastUserText !== undefined)
-        attrs['traceroot.span.input'] = truncate(state.lastUserText);
+      if (state.modelInput !== undefined) attrs['traceroot.span.input'] = state.modelInput;
       if (outputText !== undefined) attrs['traceroot.span.output'] = truncate(outputText);
     } else {
       state.excluded++;
@@ -345,13 +358,15 @@ export class DshTraceBridge {
       attrs['dsh.usage.reason'] = usage ? 'missing_route' : 'incomplete_sample';
       if (model && Buffer.byteLength(model) <= 256) attrs['dsh.model'] = model;
     }
-    const spanName = model && Buffer.byteLength(model) <= 256 ? `llm.${model}` : 'dsh.llm';
+    const spanName = model && Buffer.byteLength(model) <= 256 ? model : 'dsh.llm';
     const llmSpan = this.runtime.tracer.startSpan(
       spanName,
       { startTime: startTimeMs, attributes: attrs },
       state.rootContext,
     );
     if (failed || data.interrupted === true) llmSpan.setStatus({ code: SpanStatusCode.ERROR });
+    // Retain only IDs, not ended SDK spans and their captured attributes.
+    state.modelContexts.set(step, trace.setSpanContext(ROOT_CONTEXT, llmSpan.spanContext()));
     llmSpan.end(Math.max(timeMs, startTimeMs));
   }
 
@@ -372,17 +387,19 @@ export class DshTraceBridge {
     let args: string | undefined;
     if (this.captureContent && typeof data.arguments === 'string') {
       const text = truncate(data.arguments);
-      if (this.retainedBytes() + Buffer.byteLength(text) <= 2 * 1024 * 1024) args = text;
+      if (this.retainedBytes() + Buffer.byteLength(text) <= MAX_RETAINED_BYTES) args = text;
       else this.markIncomplete(state);
     }
 
+    const step = typeof data.step === 'number' ? data.step : 0;
     state.pendingToolCalls.set(callId, {
       callId,
       name,
       arguments: args,
       startTimeMs: timeMs,
       turn: state.turn,
-      step: typeof data.step === 'number' ? data.step : 0,
+      step,
+      parentContext: state.modelContexts.get(step) ?? state.rootContext,
     });
   }
 
@@ -403,7 +420,14 @@ export class DshTraceBridge {
     const toolName = pending?.name ?? 'dsh.tool';
     const startTimeMs = pending?.startTimeMs ?? timeMs;
     const errored = msg?.isError === true || data.error !== undefined;
-    const resultText = this.captureContent && !errored ? extractMessageText(msg) : undefined;
+    const resultText = this.captureContent ? extractMessageText(msg) : undefined;
+    if (resultText !== undefined) {
+      this.retainText(
+        state,
+        'modelInput',
+        truncate(`${state.modelInput ?? ''}\n[Tool ${toolName}]\n${resultText}`, true),
+      );
+    }
 
     const attrs: Record<string, string | number | boolean> = {
       'traceroot.span.type': 'TOOL',
@@ -415,21 +439,32 @@ export class DshTraceBridge {
       if (pending.arguments !== undefined) attrs['gen_ai.tool.call.arguments'] = pending.arguments;
       attrs['dsh.step'] = pending.step;
     }
-    if (resultText !== undefined) {
+    if (resultText !== undefined && !errored) {
       attrs['gen_ai.tool.call.result'] = truncate(resultText);
     }
 
     const toolSpan = this.runtime.tracer.startSpan(
       toolName,
       { startTime: startTimeMs, attributes: attrs },
-      state.rootContext,
+      pending.parentContext,
     );
 
     if (errored) {
       toolSpan.setStatus({
         code: SpanStatusCode.ERROR,
-        message: 'Tool execution failed',
+        message: resultText || 'Tool execution failed',
       });
+      const name = (data.error as { name?: unknown } | undefined)?.name;
+      toolSpan.addEvent(
+        'exception',
+        {
+          'exception.type':
+            this.captureContent && typeof name === 'string' && name.trim() && name.length <= 256
+              ? name
+              : 'ToolError',
+        },
+        timeMs,
+      );
     }
     toolSpan.end(Math.max(timeMs, startTimeMs));
   }
@@ -474,12 +509,29 @@ export class DshTraceBridge {
     let size = 0;
     for (const state of this.turns.values()) {
       size +=
-        Buffer.byteLength(state.lastUserText ?? '') +
+        Buffer.byteLength(state.rootInput ?? '') +
+        Buffer.byteLength(state.modelInput ?? '') +
         Buffer.byteLength(state.lastAssistantText ?? '');
       for (const call of state.pendingToolCalls.values())
         size += Buffer.byteLength(call.arguments ?? '');
     }
     return size;
+  }
+
+  private retainText(
+    state: TurnState,
+    field: 'modelInput' | 'lastAssistantText',
+    text: string,
+  ): boolean {
+    if (
+      this.retainedBytes() - Buffer.byteLength(state[field] ?? '') + Buffer.byteLength(text) >
+      MAX_RETAINED_BYTES
+    ) {
+      this.markIncomplete(state);
+      return false;
+    }
+    state[field] = text;
+    return true;
   }
 
   private markIncomplete(state: TurnState): void {
@@ -509,11 +561,19 @@ export class DshTraceBridge {
         pending.name,
         {
           startTime: pending.startTimeMs,
-          attributes: { 'traceroot.span.type': 'TOOL', 'dsh.trace.incomplete': true },
+          attributes: {
+            'traceroot.span.type': 'TOOL',
+            'traceroot.trace.session_id': state.sessionId,
+            'gen_ai.tool.name': pending.name,
+            'dsh.turn': state.turn,
+            'dsh.step': pending.step,
+            'dsh.trace.incomplete': true,
+          },
         },
-        state.rootContext,
+        pending.parentContext,
       );
-      span.setStatus({ code: SpanStatusCode.ERROR });
+      span.setStatus({ code: SpanStatusCode.ERROR, message: 'Tool execution incomplete' });
+      span.addEvent('exception', { 'exception.type': 'IncompleteToolCall' }, time);
       span.end(Math.max(time, pending.startTimeMs));
     }
     state.pendingToolCalls.clear();
