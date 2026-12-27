@@ -82,10 +82,16 @@ function usageFrom(data: Record<string, unknown>): TokenUsage | undefined {
   for (const n of [u.cacheReadTokens, u.cacheWriteTokens, u.reasoningTokens, u.totalTokens]) {
     if (n !== undefined && !count(n)) return;
   }
-  const total = u.inputTokens + u.outputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
-  if (!count(total) || (u.totalTokens !== undefined && u.totalTokens !== total) ||
-      ((u.cacheReadTokens === undefined || u.cacheWriteTokens === undefined) && u.totalTokens !== total) ||
-      (u.reasoningTokens ?? 0) > u.outputTokens) return;
+  const total =
+    u.inputTokens + u.outputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
+  if (
+    !count(total) ||
+    (u.totalTokens !== undefined && u.totalTokens !== total) ||
+    ((u.cacheReadTokens === undefined || u.cacheWriteTokens === undefined) &&
+      u.totalTokens !== total) ||
+    (u.reasoningTokens ?? 0) > u.outputTokens
+  )
+    return;
   return u;
 }
 
@@ -120,7 +126,10 @@ export class DshTraceBridge {
       case 'turn/start':
         this.handleTurnStart(session.id, event.time, data);
         this.handleRequestHeader(session.id, { header: session.requestHeader?.() });
-        { const state = this.getLatestTurn(session.id); if (state) state.lastSeq = event.seq; }
+        {
+          const state = this.getLatestTurn(session.id);
+          if (state) state.lastSeq = event.seq;
+        }
         break;
       case 'user/message':
         this.handleUserMessage(session.id, data);
@@ -139,7 +148,12 @@ export class DshTraceBridge {
       }
       case 'assistant/attempt':
       case 'assistant/message':
-        this.handleAssistantMessage(session.id, event.time, data, event.type === 'assistant/attempt');
+        this.handleAssistantMessage(
+          session.id,
+          event.time,
+          data,
+          event.type === 'assistant/attempt',
+        );
         break;
       case 'tool/call':
         this.handleToolCall(session.id, event.time, data);
@@ -163,7 +177,6 @@ export class DshTraceBridge {
         this.turns.delete(key);
       }
     }
-
   }
 
   async shutdown(): Promise<void> {
@@ -199,14 +212,18 @@ export class DshTraceBridge {
       return;
     }
 
-    const rootSpan = this.runtime.tracer.startSpan('dsh.turn', {
-      startTime: timeMs,
-      attributes: {
-        'traceroot.span.type': 'AGENT',
-        'traceroot.trace.session_id': sessionId,
-        'dsh.turn': turn,
+    const rootSpan = this.runtime.tracer.startSpan(
+      'dsh.turn',
+      {
+        startTime: timeMs,
+        attributes: {
+          'traceroot.span.type': 'AGENT',
+          'traceroot.trace.session_id': sessionId,
+          'dsh.turn': turn,
+        },
       },
-    }, ROOT_CONTEXT);
+      ROOT_CONTEXT,
+    );
     const rootContext = trace.setSpan(ROOT_CONTEXT, rootSpan);
 
     this.turns.set(key, {
@@ -215,7 +232,11 @@ export class DshTraceBridge {
       rootSpan,
       rootContext,
       hasInput: false,
-      lastSeq: -1, attempts: 0, children: 0, excluded: 0, dropped: 0,
+      lastSeq: -1,
+      attempts: 0,
+      children: 0,
+      excluded: 0,
+      dropped: 0,
       stepStartTimes: new Map(),
       pendingToolCalls: new Map(),
     });
@@ -224,8 +245,16 @@ export class DshTraceBridge {
   private handleUserMessage(sessionId: string, data: Record<string, unknown>): void {
     const state = this.getLatestTurn(sessionId, data.turn);
     if (!state) return;
-    if (!this.captureContent || state.hasInput || (data.source as { kind?: string } | undefined)?.kind !== 'user') return;
-    if (this.retainedBytes() > 2 * 1024 * 1024 - MAX_ATTR_BYTES) { this.markIncomplete(state); return; }
+    if (
+      !this.captureContent ||
+      state.hasInput ||
+      (data.source as { kind?: string } | undefined)?.kind !== 'user'
+    )
+      return;
+    if (this.retainedBytes() > 2 * 1024 * 1024 - MAX_ATTR_BYTES) {
+      this.markIncomplete(state);
+      return;
+    }
     const text = extractMessageText(data);
     if (text === undefined) return;
     state.lastUserText = truncate(text);
@@ -238,9 +267,9 @@ export class DshTraceBridge {
   private handleRequestHeader(sessionId: string, data: Record<string, unknown>): void {
     const header = data.header as { config?: { model?: unknown; provider?: unknown } } | undefined;
     const model = typeof header?.config?.model === 'string' ? header.config.model : undefined;
-    const provider = typeof header?.config?.provider === 'string' ? header.config.provider : undefined;
+    const provider =
+      typeof header?.config?.provider === 'string' ? header.config.provider : undefined;
     if (!model && !provider) return;
-
 
     const state = this.getLatestTurn(sessionId);
     if (state) {
@@ -292,7 +321,8 @@ export class DshTraceBridge {
       'dsh.turn': state.turn,
       'dsh.step': step,
     };
-    const source = (data.message as { source?: { model?: string; provider?: string } } | undefined)?.source;
+    const source = (data.message as { source?: { model?: string; provider?: string } } | undefined)
+      ?.source;
     const model = source?.model ?? state.model;
     const provider = source?.provider ?? state.provider;
     const usage = usageFrom(data);
@@ -304,8 +334,10 @@ export class DshTraceBridge {
       attrs['gen_ai.usage.output_tokens'] = usage.outputTokens;
       attrs['gen_ai.usage.cache_read.input_tokens'] = usage.cacheReadTokens ?? 0;
       attrs['gen_ai.usage.cache_creation.input_tokens'] = usage.cacheWriteTokens ?? 0;
-      if (usage.reasoningTokens !== undefined) attrs['gen_ai.usage.reasoning_tokens'] = usage.reasoningTokens;
-      if (state.lastUserText !== undefined) attrs['traceroot.span.input'] = truncate(state.lastUserText);
+      if (usage.reasoningTokens !== undefined)
+        attrs['gen_ai.usage.reasoning_tokens'] = usage.reasoningTokens;
+      if (state.lastUserText !== undefined)
+        attrs['traceroot.span.input'] = truncate(state.lastUserText);
       if (outputText !== undefined) attrs['traceroot.span.output'] = truncate(outputText);
     } else {
       state.excluded++;
@@ -328,9 +360,15 @@ export class DshTraceBridge {
     if (!state) return;
     const callId = typeof data.callId === 'string' ? data.callId : undefined;
     const name = typeof data.name === 'string' ? data.name : 'unknown_tool';
-    if (!callId || Buffer.byteLength(callId) > 256 || Buffer.byteLength(name) > 256) { this.markIncomplete(state); return; }
+    if (!callId || Buffer.byteLength(callId) > 256 || Buffer.byteLength(name) > 256) {
+      this.markIncomplete(state);
+      return;
+    }
     if (state.pendingToolCalls.has(callId)) return;
-    if (state.pendingToolCalls.size >= 128) { this.markIncomplete(state); return; }
+    if (state.pendingToolCalls.size >= 128) {
+      this.markIncomplete(state);
+      return;
+    }
     let args: string | undefined;
     if (this.captureContent && typeof data.arguments === 'string') {
       const text = truncate(data.arguments);
@@ -357,7 +395,10 @@ export class DshTraceBridge {
     const pending = callId ? state.pendingToolCalls.get(callId) : undefined;
     if (callId) state.pendingToolCalls.delete(callId);
 
-    if (!pending) { this.markIncomplete(state); return; }
+    if (!pending) {
+      this.markIncomplete(state);
+      return;
+    }
     if (!this.admitChild(state)) return;
     const toolName = pending?.name ?? 'dsh.tool';
     const startTimeMs = pending?.startTimeMs ?? timeMs;
@@ -416,19 +457,27 @@ export class DshTraceBridge {
     this.turns.delete(sessionKey(sessionId, state.turn));
     if (!this.flushPending) {
       this.flushPending = true;
-      void this.runtime.forceFlush().catch(() => {
-        if (Date.now() - this.lastFlushWarning >= 60000) {
-          this.lastFlushWarning = Date.now();
-          console.warn('[traceroot] flush_failed');
-        }
-      }).finally(() => { this.flushPending = false; });
+      void this.runtime
+        .forceFlush()
+        .catch(() => {
+          if (Date.now() - this.lastFlushWarning >= 60000) {
+            this.lastFlushWarning = Date.now();
+            console.warn('[traceroot] flush_failed');
+          }
+        })
+        .finally(() => {
+          this.flushPending = false;
+        });
     }
   }
   private retainedBytes(): number {
     let size = 0;
     for (const state of this.turns.values()) {
-      size += Buffer.byteLength(state.lastUserText ?? '') + Buffer.byteLength(state.lastAssistantText ?? '');
-      for (const call of state.pendingToolCalls.values()) size += Buffer.byteLength(call.arguments ?? '');
+      size +=
+        Buffer.byteLength(state.lastUserText ?? '') +
+        Buffer.byteLength(state.lastAssistantText ?? '');
+      for (const call of state.pendingToolCalls.values())
+        size += Buffer.byteLength(call.arguments ?? '');
     }
     return size;
   }
@@ -439,7 +488,10 @@ export class DshTraceBridge {
   }
 
   private admitChild(state: TurnState): boolean {
-    if (state.children >= MAX_CHILDREN) { this.markIncomplete(state); return false; }
+    if (state.children >= MAX_CHILDREN) {
+      this.markIncomplete(state);
+      return false;
+    }
     state.children++;
     return true;
   }
@@ -453,10 +505,14 @@ export class DshTraceBridge {
     for (const pending of state.pendingToolCalls.values()) {
       if (!this.admitChild(state)) continue;
       state.rootSpan.setAttribute('dsh.trace.incomplete', true);
-      const span = this.runtime.tracer.startSpan(pending.name, {
-        startTime: pending.startTimeMs,
-        attributes: { 'traceroot.span.type': 'TOOL', 'dsh.trace.incomplete': true },
-      }, state.rootContext);
+      const span = this.runtime.tracer.startSpan(
+        pending.name,
+        {
+          startTime: pending.startTimeMs,
+          attributes: { 'traceroot.span.type': 'TOOL', 'dsh.trace.incomplete': true },
+        },
+        state.rootContext,
+      );
       span.setStatus({ code: SpanStatusCode.ERROR });
       span.end(Math.max(time, pending.startTimeMs));
     }
@@ -471,5 +527,4 @@ export class DshTraceBridge {
     state.rootSpan.setStatus({ code: SpanStatusCode.ERROR });
     state.rootSpan.end(time);
   }
-
 }

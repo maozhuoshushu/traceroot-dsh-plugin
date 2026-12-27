@@ -23,9 +23,18 @@ function nonEmpty(value: string | undefined): string | undefined {
 export function normalizeHostUrl(raw: string): string {
   const url = new URL(raw);
   const loopback = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?\/?$/i.test(raw);
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
-      url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
-      raw.includes('?') || raw.includes('#') || !/^https?:\/\/[^/?#]+\/?$/i.test(raw)) throw new Error('invalid_destination');
+  if (
+    (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/' ||
+    raw.includes('?') ||
+    raw.includes('#') ||
+    !/^https?:\/\/[^/?#]+\/?$/i.test(raw)
+  )
+    throw new Error('invalid_destination');
   return url.origin;
 }
 
@@ -37,7 +46,11 @@ export function resolveConfig(
   const rawHost = nonEmpty(env.TRACEROOT_HOST_URL) ?? DEFAULT_HOST_URL;
   let hostUrl = '';
   let warning: string | undefined;
-  try { hostUrl = normalizeHostUrl(rawHost); } catch { warning = 'invalid_destination'; }
+  try {
+    hostUrl = normalizeHostUrl(rawHost);
+  } catch {
+    warning = 'invalid_destination';
+  }
   if ('apiKey' in config || 'hostUrl' in config) warning = 'untrusted_config';
   if (!apiKey && !warning) warning = 'TRACEROOT_API_KEY missing';
   const environment = nonEmpty(config.environment) ?? nonEmpty(env.TRACEROOT_ENVIRONMENT);
@@ -59,15 +72,31 @@ export function resolveConfig(
 export function resolveLaunchConfig(ctx: CordisContext, config: PluginConfig = {}): ResolvedConfig {
   try {
     const snapshot = ctx.get?.('launchEnvironment');
-    if (!snapshot || typeof snapshot !== 'object' || !('getFrom' in snapshot) || typeof snapshot.getFrom !== 'function') {
+    if (
+      !snapshot ||
+      typeof snapshot !== 'object' ||
+      !('getFrom' in snapshot) ||
+      typeof snapshot.getFrom !== 'function'
+    ) {
       throw new Error('launch_environment_unavailable');
     }
     const env: Record<string, string | undefined> = {};
-    for (const name of ['TRACEROOT_API_KEY', 'TRACEROOT_HOST_URL', 'TRACEROOT_CAPTURE_CONTENT', 'TRACEROOT_ENVIRONMENT']) {
+    for (const name of [
+      'TRACEROOT_API_KEY',
+      'TRACEROOT_HOST_URL',
+      'TRACEROOT_CAPTURE_CONTENT',
+      'TRACEROOT_ENVIRONMENT',
+    ]) {
       const entry: unknown = snapshot.getFrom(name, ['process']);
       if (entry === undefined) continue;
-      if (!entry || typeof entry !== 'object' || !('source' in entry) || entry.source !== 'process' ||
-          !('value' in entry) || typeof entry.value !== 'string') {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        !('source' in entry) ||
+        entry.source !== 'process' ||
+        !('value' in entry) ||
+        typeof entry.value !== 'string'
+      ) {
         throw new Error('launch_environment_unavailable');
       }
       env[name] = entry.value;

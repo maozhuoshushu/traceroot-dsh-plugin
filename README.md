@@ -35,12 +35,12 @@ dsh plugin --profile headless add ./traceroot-ai-deepseek-harness-0.1.0.tgz --st
 
 Set the following environment variables before starting DSH:
 
-| Variable | Required | Description |
-|---|---|---|
-| `TRACEROOT_API_KEY` | Yes | Your traceroot API key from [app.traceroot.ai](https://app.traceroot.ai). Missing credentials disable tracing. |
-| `TRACEROOT_HOST_URL` | No | traceroot base URL. Defaults to `https://app.traceroot.ai`. Use an HTTPS origin, or loopback HTTP for local testing. Redirects are rejected. |
-| `TRACEROOT_CAPTURE_CONTENT` | No | Set to `true` to capture bounded text and tool I/O. Off by default. |
-| `TRACEROOT_ENVIRONMENT` | No | Environment tag used when the plugin's `environment` setting is absent. |
+| Variable                    | Required | Description                                                                                                                                  |
+| --------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TRACEROOT_API_KEY`         | Yes      | Your traceroot API key from [app.traceroot.ai](https://app.traceroot.ai). Missing credentials disable tracing.                               |
+| `TRACEROOT_HOST_URL`        | No       | traceroot base URL. Defaults to `https://app.traceroot.ai`. Use an HTTPS origin, or loopback HTTP for local testing. Redirects are rejected. |
+| `TRACEROOT_CAPTURE_CONTENT` | No       | Set to `true` to capture bounded text and tool I/O. Off by default.                                                                          |
+| `TRACEROOT_ENVIRONMENT`     | No       | Environment tag used when the plugin's `environment` setting is absent.                                                                      |
 
 Example (add to `~/.zshrc`, `~/.bashrc`, or your shell profile):
 

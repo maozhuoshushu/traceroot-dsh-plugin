@@ -83,25 +83,33 @@ export class BoundedExporter implements SpanExporter {
     await new Promise<void>((resolve, reject) => {
       const secure = url.protocol === 'https:';
       let accepted = false;
-      const req = (secure ? httpsRequest : httpRequest)(url, {
-        method: 'POST',
-        agent: false,
-        headers: {
-          Authorization: `Bearer ${this.config.apiKey}`,
-          'Content-Type': 'application/x-protobuf',
-          'Content-Encoding': 'gzip',
-          'Content-Length': body.length,
-          Connection: 'close',
+      const req = (secure ? httpsRequest : httpRequest)(
+        url,
+        {
+          method: 'POST',
+          agent: false,
+          headers: {
+            Authorization: `Bearer ${this.config.apiKey}`,
+            'Content-Type': 'application/x-protobuf',
+            'Content-Encoding': 'gzip',
+            'Content-Length': body.length,
+            Connection: 'close',
+          },
         },
-      }, response => {
-        response.resume();
-        response.once('error', reject);
-        response.once('end', () => {
-          if (response.statusCode && response.statusCode >= 200 && response.statusCode < 300) accepted = true;
-          else reject(new Error('export_rejected'));
-        });
-      });
-      const timer = setTimeout(() => req.destroy(new Error('export_timeout')), Math.max(1, deadline - Date.now()));
+        (response) => {
+          response.resume();
+          response.once('error', reject);
+          response.once('end', () => {
+            if (response.statusCode && response.statusCode >= 200 && response.statusCode < 300)
+              accepted = true;
+            else reject(new Error('export_rejected'));
+          });
+        },
+      );
+      const timer = setTimeout(
+        () => req.destroy(new Error('export_timeout')),
+        Math.max(1, deadline - Date.now()),
+      );
       const cancel = () => req.destroy(new Error('export_stopped'));
       this.activeCancel = cancel;
       req.once('error', reject);
@@ -128,7 +136,9 @@ export class BoundedExporter implements SpanExporter {
     await this.tail;
     if (!this.reported && (this.dropped || this.failed || this.reserved)) {
       this.reported = true;
-      console.warn(`[traceroot] export_summary dropped=${this.dropped} failed_or_uncertain=${this.failed + this.reserved}`);
+      console.warn(
+        `[traceroot] export_summary dropped=${this.dropped} failed_or_uncertain=${this.failed + this.reserved}`,
+      );
     }
   }
 }

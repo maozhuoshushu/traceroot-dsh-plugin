@@ -1,7 +1,12 @@
 import { TraceFlags, type Tracer } from '@opentelemetry/api';
 import { BoundedExporter } from './transport.js';
 import { Resource } from '@opentelemetry/resources';
-import { AlwaysOnSampler, BatchSpanProcessor, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace-base';
+import {
+  AlwaysOnSampler,
+  BatchSpanProcessor,
+  type ReadableSpan,
+  type SpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import type { ResolvedConfig } from './config.js';
 
@@ -15,7 +20,12 @@ const TRACER_NAME = '@traceroot-ai/deepseek-harness';
 
 class BoundedBatchProcessor extends BatchSpanProcessor {
   constructor(private readonly transport: BoundedExporter) {
-    super(transport, { maxQueueSize: 1024, maxExportBatchSize: 32, exportTimeoutMillis: 5000, scheduledDelayMillis: 5000 });
+    super(transport, {
+      maxQueueSize: 1024,
+      maxExportBatchSize: 32,
+      exportTimeoutMillis: 5000,
+      scheduledDelayMillis: 5000,
+    });
   }
 
   override onEnd(span: ReadableSpan): void {
@@ -24,7 +34,6 @@ class BoundedBatchProcessor extends BatchSpanProcessor {
     }
   }
 }
-
 
 export function createOtelRuntime(
   config: ResolvedConfig,
@@ -44,7 +53,7 @@ export function createOtelRuntime(
       if (config.environment) span.setAttribute('traceroot.environment', config.environment);
       processor.onStart(span, parentContext);
     },
-    onEnd: span => processor.onEnd(span),
+    onEnd: (span) => processor.onEnd(span),
     forceFlush: () => processor.forceFlush(),
     shutdown: () => processor.shutdown(),
   };
@@ -72,7 +81,9 @@ export function createOtelRuntime(
       try {
         await Promise.race([
           provider.shutdown(),
-          new Promise<void>(resolve => { timer = setTimeout(resolve, 10000); }),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 10000);
+          }),
         ]);
       } catch {
         console.warn('[traceroot] shutdown_failed');
