@@ -572,6 +572,8 @@ export class DshTraceBridge {
         },
         pending.parentContext,
       );
+      if (pending.arguments !== undefined)
+        span.setAttribute('gen_ai.tool.call.arguments', pending.arguments);
       span.setStatus({ code: SpanStatusCode.ERROR, message: 'Tool execution incomplete' });
       span.addEvent('exception', { 'exception.type': 'IncompleteToolCall' }, time);
       span.end(Math.max(time, pending.startTimeMs));

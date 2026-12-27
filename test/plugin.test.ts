@@ -570,7 +570,12 @@ test('later model attempts include tool results and tools retain their requestin
     message: { source: { model: 'deepseek-chat' }, content: 'Inspecting' },
     usage,
   });
-  emit('tool/call', { step: 2, callId: 'unfinished', name: 'read' });
+  emit('tool/call', {
+    step: 2,
+    callId: 'unfinished',
+    name: 'read',
+    arguments: '{"path":"unfinished.txt"}',
+  });
   emit('turn/end', {});
   const spans = exporter.getFinishedSpans();
   const models = spans.filter((span) => span.attributes['traceroot.span.type'] === 'LLM');
@@ -583,6 +588,7 @@ test('later model attempts include tool results and tools retain their requestin
   assert.equal(tools[1].parentSpanId, models[1].spanContext().spanId);
   assert.equal(tools[1].attributes['traceroot.trace.session_id'], session.id);
   assert.equal(tools[1].attributes['dsh.trace.incomplete'], true);
+  assert.equal(tools[1].attributes['gen_ai.tool.call.arguments'], '{"path":"unfinished.txt"}');
   assert.equal(tools[1].events[0].attributes?.['exception.type'], 'IncompleteToolCall');
   assert.deepEqual(
     tools[1].events[0].time,
