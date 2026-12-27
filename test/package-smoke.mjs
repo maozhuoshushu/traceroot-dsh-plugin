@@ -21,9 +21,17 @@ const env = {
   npm_config_cache: join(temp, 'cache'),
 };
 function run(command, args, cwd = root) {
-  const result = spawnSync(command, args, { cwd, env, encoding: 'utf8', timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
+  const result = spawnSync(command, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    timeout: 240000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
   if (result.error || result.status !== 0) {
-    throw new Error(`${command} failed: ${result.error?.message ?? result.stderr ?? result.stdout}`);
+    throw new Error(
+      `${command} failed: ${result.error?.message ?? result.stderr ?? result.stdout}`,
+    );
   }
   return result.stdout;
 }
@@ -33,30 +41,83 @@ try {
   const name = `${pkg.name.replace('@', '').replace('/', '-')}-${pkg.version}.tgz`;
   const archive = join(output, name);
   const entries = run('tar', ['-tzf', archive]).trim().split('\n');
-  for (const path of ['package.json', 'cordis.patch.yml', 'README.md', 'LICENSE', 'dist/index.js', 'dist/index.d.ts']) {
+  for (const path of [
+    'package.json',
+    'cordis.patch.yml',
+    'README.md',
+    'LICENSE',
+    'dist/index.js',
+    'dist/index.d.ts',
+  ]) {
     assert.ok(entries.includes(`package/${path}`), `Missing packaged file: ${path}`);
   }
-  assert.ok(entries.every(path => /^package\/(?:dist\/|package.json$|cordis.patch.yml$|README.md$|LICENSE$)/.test(path)), 'Unexpected packaged file');
+  assert.ok(
+    entries.every((path) =>
+      /^package\/(?:dist\/|package.json$|cordis.patch.yml$|README.md$|LICENSE$)/.test(path),
+    ),
+    'Unexpected packaged file',
+  );
   const consumer = join(temp, 'consumer');
   mkdirSync(consumer);
   writeFileSync(join(consumer, 'package.json'), '{"private":true,"type":"module"}\n');
-  run('npm', ['install', '--ignore-scripts', '--strict-peer-deps', '--no-audit', '--no-fund', archive], consumer);
-  run('node', ['--input-type=module', '-e', `
+  run(
+    'npm',
+    ['install', '--ignore-scripts', '--strict-peer-deps', '--no-audit', '--no-fund', archive],
+    consumer,
+  );
+  run(
+    'node',
+    [
+      '--input-type=module',
+      '-e',
+      `
     import assert from 'node:assert/strict';
     import plugin, { apply } from '@traceroot-ai/deepseek-harness';
     assert.equal(typeof apply, 'function');
     assert.equal(plugin.name, 'traceroot');
-  `], consumer);
+  `,
+    ],
+    consumer,
+  );
   const host = join(temp, 'host');
   mkdirSync(host);
-  run('npm', ['install', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', '--save-exact', '@deepseek-ai/dsh@0.2.3-alpha.4']);
+  run('npm', [
+    'install',
+    '--prefix',
+    host,
+    '--ignore-scripts',
+    '--no-audit',
+    '--no-fund',
+    '--package-lock=false',
+    '--save-exact',
+    '@deepseek-ai/dsh@0.2.3-alpha.4',
+  ]);
   const dsh = join(host, 'node_modules', '.bin', 'dsh');
-  run(dsh, ['plugin', '--profile', 'headless', 'add', archive, '--strict-peer-dependencies', '--ignore-scripts'], consumer);
-  const profile = JSON.parse(readFileSync(join(env.DSH_HOME, 'profiles', 'headless', 'package.json'), 'utf8'));
+  run(
+    dsh,
+    [
+      'plugin',
+      '--profile',
+      'headless',
+      'add',
+      archive,
+      '--strict-peer-dependencies',
+      '--ignore-scripts',
+    ],
+    consumer,
+  );
+  const profile = JSON.parse(
+    readFileSync(join(env.DSH_HOME, 'profiles', 'headless', 'package.json'), 'utf8'),
+  );
   assert.ok(profile.dsh.profile.bundles.includes(pkg.name), 'DSH did not activate the bundle');
   run('npm', ['publish', archive, '--dry-run', '--ignore-scripts', '--access', 'public']);
-  writeFileSync(join(output, 'SHA256SUMS'), `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`);
-  console.log(`Package verified: ${name}; strict consumer import, actual DSH install and npm publish dry-run passed`);
+  writeFileSync(
+    join(output, 'SHA256SUMS'),
+    `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`,
+  );
+  console.log(
+    `Package verified: ${name}; strict consumer import, actual DSH install and npm publish dry-run passed`,
+  );
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

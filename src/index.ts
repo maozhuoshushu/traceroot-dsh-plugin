@@ -31,7 +31,11 @@ export function apply(ctx: CordisContext, config: PluginConfig = {}): void {
   ctx.on(
     'session/event',
     (session, event) => {
-      try { bridge.onSessionEvent(session, event); } catch { warnCapture(); }
+      try {
+        bridge.onSessionEvent(session, event);
+      } catch {
+        warnCapture();
+      }
     },
     { global: true },
   );
@@ -39,7 +43,11 @@ export function apply(ctx: CordisContext, config: PluginConfig = {}): void {
   ctx.on(
     'session/disposed',
     (session) => {
-      try { bridge.onSessionDisposed(session); } catch { warnCapture(); }
+      try {
+        bridge.onSessionDisposed(session);
+      } catch {
+        warnCapture();
+      }
     },
     { global: true },
   );

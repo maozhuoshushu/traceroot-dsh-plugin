@@ -8,7 +8,10 @@ import { resolveConfig } from '../src/config.js';
 
 test('real local HTTP transport gzips protobuf and never follows redirects', async () => {
   let received = 0;
-  const destination = createServer((_req, res) => { received++; res.end(); });
+  const destination = createServer((_req, res) => {
+    received++;
+    res.end();
+  });
   destination.listen(0, '127.0.0.1');
   await once(destination, 'listening');
   const address = destination.address();
@@ -20,7 +23,7 @@ test('real local HTTP transport gzips protobuf and never follows redirects', asy
     assert.equal(req.headers['content-encoding'], 'gzip');
     assert.equal(req.url, '/api/v1/public/traces');
     const chunks: Buffer[] = [];
-    req.on('data', chunk => chunks.push(chunk));
+    req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
       assert.ok(gunzipSync(Buffer.concat(chunks)).length > 0);
       res.writeHead(307, { Location: `http://127.0.0.1:${address.port}/` });
@@ -31,10 +34,15 @@ test('real local HTTP transport gzips protobuf and never follows redirects', asy
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   try {
     runtime.tracer.startSpan('test').end();
     await assert.rejects(runtime.forceFlush());
@@ -55,10 +63,15 @@ test('stalled local receiver is cancelled within shutdown budget', async () => {
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   const start = performance.now();
   runtime.tracer.startSpan('test').end();
   await runtime.shutdown();
@@ -85,10 +98,15 @@ test('healthy local receiver drains multiple batches serially', async () => {
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   try {
     for (let i = 0; i < 65; i++) runtime.tracer.startSpan('test').end();
     await runtime.shutdown();
@@ -109,16 +127,25 @@ test('saturated queue keeps 1024 spans and drains one request at a time', async 
     active++;
     peak = Math.max(active, peak);
     req.resume();
-    req.on('end', () => { requests++; active--; res.end(); });
+    req.on('end', () => {
+      requests++;
+      active--;
+      res.end();
+    });
   });
   source.listen(0, '127.0.0.1');
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   try {
     for (let i = 0; i < 1100; i++) runtime.tracer.startSpan('test').end();
     const start = performance.now();
@@ -126,7 +153,11 @@ test('saturated queue keeps 1024 spans and drains one request at a time', async 
     assert.ok(performance.now() - start < 10250);
     assert.equal(requests, 32);
     assert.equal(peak, 1);
-    assert.ok(warnings.mock.calls.some(call => String(call.arguments[0]).includes('dropped=76 failed_or_uncertain=0')));
+    assert.ok(
+      warnings.mock.calls.some((call) =>
+        String(call.arguments[0]).includes('dropped=76 failed_or_uncertain=0'),
+      ),
+    );
   } finally {
     source.closeAllConnections();
     source.close();
@@ -134,22 +165,29 @@ test('saturated queue keeps 1024 spans and drains one request at a time', async 
 });
 
 test('saturated stalled receiver shuts down without surviving connections', async () => {
-  const source = createServer(req => req.resume());
+  const source = createServer((req) => req.resume());
   source.listen(0, '127.0.0.1');
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   try {
     for (let i = 0; i < 1100; i++) runtime.tracer.startSpan('test').end();
     const start = performance.now();
     await runtime.shutdown();
     assert.ok(performance.now() - start < 10250);
-    await new Promise(resolve => setTimeout(resolve, 50));
-    const sockets = await new Promise<number>((resolve, reject) => source.getConnections((err, count) => err ? reject(err) : resolve(count)));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const sockets = await new Promise<number>((resolve, reject) =>
+      source.getConnections((err, count) => (err ? reject(err) : resolve(count))),
+    );
     assert.equal(sockets, 0);
   } finally {
     source.closeAllConnections();
@@ -161,7 +199,7 @@ test('oversized batches are split below the encoded payload ceiling', async () =
   const payloadSizes: number[] = [];
   const source = createServer((req, res) => {
     const chunks: Buffer[] = [];
-    req.on('data', chunk => chunks.push(chunk));
+    req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
       payloadSizes.push(gunzipSync(Buffer.concat(chunks)).length);
       res.end();
@@ -171,18 +209,26 @@ test('oversized batches are split below the encoded payload ceiling', async () =
   await once(source, 'listening');
   const origin = source.address();
   assert.ok(origin && typeof origin === 'object');
-  const runtime = createOtelRuntime(resolveConfig({}, {
-    TRACEROOT_API_KEY: 'fixture-only',
-    TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
-  }));
+  const runtime = createOtelRuntime(
+    resolveConfig(
+      {},
+      {
+        TRACEROOT_API_KEY: 'fixture-only',
+        TRACEROOT_HOST_URL: `http://127.0.0.1:${origin.port}`,
+      },
+    ),
+  );
   try {
-    for (let i = 0; i < 32; i++) runtime.tracer.startSpan('test', {
-      attributes: { input: 'x'.repeat(4096), output: 'y'.repeat(4096) },
-    }).end();
+    for (let i = 0; i < 32; i++)
+      runtime.tracer
+        .startSpan('test', {
+          attributes: { input: 'x'.repeat(4096), output: 'y'.repeat(4096) },
+        })
+        .end();
     await runtime.shutdown();
     assert.ok(payloadSizes.length > 1);
     assert.equal(payloadSizes.length, 2);
-    assert.ok(payloadSizes.every(size => size <= 256 * 1024));
+    assert.ok(payloadSizes.every((size) => size <= 256 * 1024));
   } finally {
     source.closeAllConnections();
     source.close();
