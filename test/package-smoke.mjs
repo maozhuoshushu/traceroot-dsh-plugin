@@ -7,6 +7,8 @@ import { resolve, join } from 'node:path';
 
 const root = process.cwd();
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const hostVersions = ['0.2.3-alpha.4', '0.4.0-rc.1'];
+assert.equal(pkg.engines.dsh, hostVersions.join(' || '));
 const temp = mkdtempSync(join(tmpdir(), 'dsh-package-'));
 const output = process.argv[2] ? resolve(process.argv[2]) : join(temp, 'artifacts');
 mkdirSync(output, { recursive: true });
@@ -79,44 +81,47 @@ try {
     ],
     consumer,
   );
-  const host = join(temp, 'host');
-  mkdirSync(host);
-  run('npm', [
-    'install',
-    '--prefix',
-    host,
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
-    '--package-lock=false',
-    '--save-exact',
-    '@deepseek-ai/dsh@0.2.3-alpha.4',
-  ]);
-  const dsh = join(host, 'node_modules', '.bin', 'dsh');
-  run(
-    dsh,
-    [
-      'plugin',
-      '--profile',
-      'headless',
-      'add',
-      archive,
-      '--strict-peer-dependencies',
+  for (const version of hostVersions) {
+    const host = join(temp, `host-${version}`);
+    env.DSH_HOME = join(temp, `dsh-${version}`);
+    mkdirSync(host);
+    run('npm', [
+      'install',
+      '--prefix',
+      host,
       '--ignore-scripts',
-    ],
-    consumer,
-  );
-  const profile = JSON.parse(
-    readFileSync(join(env.DSH_HOME, 'profiles', 'headless', 'package.json'), 'utf8'),
-  );
-  assert.ok(profile.dsh.profile.bundles.includes(pkg.name), 'DSH did not activate the bundle');
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+      '--save-exact',
+      `@deepseek-ai/dsh@${version}`,
+    ]);
+    const dsh = join(host, 'node_modules', '.bin', 'dsh');
+    run(
+      dsh,
+      [
+        'plugin',
+        '--profile',
+        'headless',
+        'add',
+        archive,
+        '--strict-peer-dependencies',
+        '--ignore-scripts',
+      ],
+      consumer,
+    );
+    const profile = JSON.parse(
+      readFileSync(join(env.DSH_HOME, 'profiles', 'headless', 'package.json'), 'utf8'),
+    );
+    assert.ok(profile.dsh.profile.bundles.includes(pkg.name), 'DSH did not activate the bundle');
+  }
   run('npm', ['publish', archive, '--dry-run', '--ignore-scripts', '--access', 'public']);
   writeFileSync(
     join(output, 'SHA256SUMS'),
     `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`,
   );
   console.log(
-    `Package verified: ${name}; strict consumer import, actual DSH install and npm publish dry-run passed`,
+    `Package verified: ${name}; strict consumer import, DSH ${hostVersions.join(', ')} install and npm publish dry-run passed`,
   );
 } finally {
   rmSync(temp, { recursive: true, force: true });

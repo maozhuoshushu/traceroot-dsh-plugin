@@ -9,14 +9,13 @@ import {
 } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import type { ResolvedConfig } from './config.js';
+import { SDK_NAME, SDK_VERSION } from './version.js';
 
 export interface OtelRuntime {
   tracer: Tracer;
   forceFlush(): Promise<void>;
   shutdown(): Promise<void>;
 }
-
-const TRACER_NAME = '@traceroot-ai/deepseek-harness';
 
 class BoundedBatchProcessor extends BatchSpanProcessor {
   constructor(private readonly transport: BoundedExporter) {
@@ -74,7 +73,7 @@ export function createOtelRuntime(
   });
 
   return {
-    tracer: provider.getTracer(TRACER_NAME),
+    tracer: provider.getTracer(SDK_NAME, SDK_VERSION),
     forceFlush: () => provider.forceFlush(),
     shutdown: async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;

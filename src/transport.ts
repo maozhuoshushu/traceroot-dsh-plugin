@@ -5,6 +5,7 @@ import { ExportResultCode, type ExportResult } from '@opentelemetry/core';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 import type { ResolvedConfig } from './config.js';
+import { SDK_NAME, SDK_VERSION } from './version.js';
 
 const MAX_BYTES = 256 * 1024;
 
@@ -93,6 +94,8 @@ export class BoundedExporter implements SpanExporter {
             'Content-Type': 'application/x-protobuf',
             'Content-Encoding': 'gzip',
             'Content-Length': body.length,
+            'x-traceroot-sdk-name': SDK_NAME,
+            'x-traceroot-sdk-version': SDK_VERSION,
             Connection: 'close',
           },
         },

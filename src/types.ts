@@ -9,7 +9,7 @@ export interface PluginConfig {
   environment?: string;
   /** OTel service.name; defaults to deepseek-harness. */
   serviceName?: string;
-  /** Disable tracing explicitly when set to false. */
+  /** Disable tracing when false; true cannot override the environment opt-in. */
   enabled?: boolean;
 }
 
